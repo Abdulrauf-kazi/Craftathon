@@ -7,12 +7,26 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
-from models.schemas import AnalysisResponse, AttentionPoint, DropSegment, Insight
+from models.schemas import (
+    AnalysisResponse,
+    AttentionPoint,
+    ChatResponse,
+    DropSegment,
+    FrameMetadataRecord,
+    FrameRecord,
+    Insight,
+    ProcessingFramesResponse,
+    ProcessingSummary,
+)
+from services.video_processing_service import extract_video_frames_and_features
+from services.video_processing_service import infer_frame_metadata_from_previews
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
 ANALYSIS_FILE = DATA_DIR / "analysis.json"
 FEEDBACK_FILE = DATA_DIR / "feedback.json"
+PROCESSING_DIR = DATA_DIR / "processing"
+LATEST_JOB_FILE = DATA_DIR / "latest_job.json"
 
 
 def _score_from_features(motion: float, scene_change: float, repetitive: float, t: int) -> float:
@@ -180,6 +194,35 @@ def _build_analysis(features: List[Dict[str, float]], video_url: str) -> Analysi
     )
 
 
+def _persist_processing_payload(job_id: str, payload: Dict[str, Any]) -> None:
+    PROCESSING_DIR.mkdir(parents=True, exist_ok=True)
+    target = PROCESSING_DIR / f"{job_id}.json"
+    target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    LATEST_JOB_FILE.write_text(json.dumps({"job_id": job_id}, indent=2), encoding="utf-8")
+
+
+def _load_processing_payload(job_id: str) -> Dict[str, Any] | None:
+    target = PROCESSING_DIR / f"{job_id}.json"
+    if not target.exists():
+        return None
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+def _latest_job_id() -> str | None:
+    if LATEST_JOB_FILE.exists():
+        payload = json.loads(LATEST_JOB_FILE.read_text(encoding="utf-8"))
+        job_id = payload.get("job_id")
+        if job_id:
+            return job_id
+
+    if PROCESSING_DIR.exists():
+        candidates = sorted(PROCESSING_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if candidates:
+            return candidates[0].stem
+
+    return None
+
+
 def _load_from_json() -> AnalysisResponse | None:
     if not ANALYSIS_FILE.exists():
         return None
@@ -188,7 +231,43 @@ def _load_from_json() -> AnalysisResponse | None:
     return AnalysisResponse.model_validate(payload)
 
 
-def get_analysis() -> AnalysisResponse:
+def analyze_uploaded_video(job_id: str, video_path: Path, video_url: str, filename: str) -> AnalysisResponse:
+    processing = extract_video_frames_and_features(video_path)
+    features = processing["features"]
+
+    if not features:
+        features = _synthesize_features(duration=45)
+
+    analysis = _build_analysis(features=features, video_url=video_url)
+    analysis.processing_summary = ProcessingSummary.model_validate(processing["meta"])
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    ANALYSIS_FILE.write_text(analysis.model_dump_json(indent=2), encoding="utf-8")
+
+    _persist_processing_payload(
+        job_id,
+        {
+            "job_id": job_id,
+            "filename": filename,
+            "video_url": video_url,
+            "created_at": datetime.utcnow().isoformat() + "Z",
+            "analysis": analysis.model_dump(mode="json"),
+            "frames": processing["frames"],
+            "frame_metadata": processing.get("frame_metadata", []),
+            "processing_summary": processing["meta"],
+        },
+    )
+
+    return analysis
+
+
+def get_analysis(job_id: str | None = None) -> AnalysisResponse:
+    selected_job_id = job_id or _latest_job_id()
+    if selected_job_id:
+        payload = _load_processing_payload(selected_job_id)
+        if payload and payload.get("analysis"):
+            return AnalysisResponse.model_validate(payload["analysis"])
+
     loaded = _load_from_json()
     if loaded:
         return loaded
@@ -198,6 +277,91 @@ def get_analysis() -> AnalysisResponse:
         features=features,
         video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
     )
+
+
+def get_frame_records(job_id: str | None = None) -> ProcessingFramesResponse:
+    selected_job_id = job_id or _latest_job_id()
+    if not selected_job_id:
+        return ProcessingFramesResponse(job_id=None, frames=[], frame_metadata=[], processing_summary=None)
+
+    payload = _load_processing_payload(selected_job_id)
+    if not payload:
+        return ProcessingFramesResponse(
+            job_id=selected_job_id,
+            frames=[],
+            frame_metadata=[],
+            processing_summary=None,
+        )
+
+    if not payload.get("frame_metadata") and payload.get("frames"):
+        payload["frame_metadata"] = infer_frame_metadata_from_previews(payload.get("frames", []))
+        target = PROCESSING_DIR / f"{selected_job_id}.json"
+        target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    frames = [FrameRecord.model_validate(item) for item in payload.get("frames", [])]
+    frame_metadata = [
+        FrameMetadataRecord.model_validate(item) for item in payload.get("frame_metadata", [])
+    ]
+    summary_payload = payload.get("processing_summary")
+    summary = ProcessingSummary.model_validate(summary_payload) if summary_payload else None
+
+    return ProcessingFramesResponse(
+        job_id=selected_job_id,
+        frames=frames,
+        frame_metadata=frame_metadata,
+        processing_summary=summary,
+    )
+
+
+def answer_analysis_question(question: str, timestamp: int | None = None, job_id: str | None = None) -> ChatResponse:
+    analysis = get_analysis(job_id=job_id)
+    q = question.strip().lower()
+    evidence: List[str] = []
+
+    if timestamp is not None:
+        nearest = min(analysis.attention_scores, key=lambda item: abs(item.time - timestamp))
+        answer = (
+            f"At around {nearest.time}s, attention is {nearest.score:.2f}. "
+            f"This indicates {'high' if nearest.score > 0.7 else 'moderate' if nearest.score > 0.4 else 'low'} engagement."
+        )
+        evidence.append(f"Nearest attention point: t={nearest.time}, score={nearest.score:.2f}")
+        return ChatResponse(answer=answer, confidence=0.78, evidence=evidence, context={"timestamp": timestamp})
+
+    if "why" in q and ("drop" in q or "low" in q):
+        if analysis.drops:
+            largest = max(analysis.drops, key=lambda d: d.end - d.start)
+            answer = (
+                f"The strongest drop is between {largest.start}s and {largest.end}s. "
+                f"Primary reason: {largest.reason}. Suggested action: {largest.suggestion}"
+            )
+            evidence.append(
+                f"Largest drop window: {largest.start}-{largest.end}s, confidence={largest.confidence:.2f}"
+            )
+            return ChatResponse(answer=answer, confidence=0.86, evidence=evidence, context={"drop": largest.model_dump()})
+
+        return ChatResponse(
+            answer="No major drop was detected in this analysis. Attention appears relatively stable.",
+            confidence=0.71,
+            evidence=["No drop segments found in analysis payload."],
+            context={},
+        )
+
+    if "summary" in q or "overall" in q:
+        return ChatResponse(
+            answer=analysis.summary,
+            confidence=0.84,
+            evidence=[f"Summary derived from {len(analysis.attention_scores)} time points."],
+            context={},
+        )
+
+    avg = sum(point.score for point in analysis.attention_scores) / max(1, len(analysis.attention_scores))
+    answer = (
+        "This video shows "
+        f"{'strong' if avg > 0.7 else 'mixed' if avg > 0.45 else 'weak'} audience attention overall "
+        f"with an average score of {avg:.2f}. Ask about drops, summary, or a timestamp for detail."
+    )
+    evidence.append(f"Average score across timeline: {avg:.2f}")
+    return ChatResponse(answer=answer, confidence=0.74, evidence=evidence, context={"average_score": round(avg, 3)})
 
 
 def save_feedback(timestamp: int, feedback: str) -> Dict[str, Any]:

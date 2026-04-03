@@ -1,0 +1,74 @@
+{
+  "video_url": "http://localhost:8000/uploads/c71648be-d2b2-482e-b91c-814cc02d9419_pepsi_ad.mp4",
+  "attention_scores": [
+    {
+      "time": 0,
+      "score": 0.22
+    },
+    {
+      "time": 1,
+      "score": 0.25
+    },
+    {
+      "time": 2,
+      "score": 0.27
+    },
+    {
+      "time": 3,
+      "score": 0.28
+    },
+    {
+      "time": 4,
+      "score": 0.3
+    },
+    {
+      "time": 5,
+      "score": 0.3
+    },
+    {
+      "time": 6,
+      "score": 0.29
+    },
+    {
+      "time": 7,
+      "score": 0.37
+    },
+    {
+      "time": 8,
+      "score": 0.25
+    },
+    {
+      "time": 9,
+      "score": 0.22
+    }
+  ],
+  "drops": [
+    {
+      "start": 0,
+      "end": 9,
+      "reason": "low motion",
+      "suggestion": "Increase pacing with more visual movement or camera transitions.",
+      "confidence": 0.82
+    }
+  ],
+  "insights": [
+    {
+      "type": "low_motion",
+      "description": "Attention dipped due to low motion.",
+      "time_range": [
+        0,
+        9
+      ]
+    }
+  ],
+  "summary": "Major attention drop between 0-9 seconds due to low motion.",
+  "processing_summary": {
+    "duration_seconds": 10.0,
+    "source_fps": 25.0,
+    "processed_fps": 25.0,
+    "processed_frames": 250,
+    "sampled_frames": 120,
+    "frame_width": 720,
+    "frame_height": 1280
+  }
+}

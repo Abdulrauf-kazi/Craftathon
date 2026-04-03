@@ -107,3 +107,21 @@ body {
 .animate-loading-bar {
   animation: loadingBar 1.25s infinite linear;
 }
+
+.metadata-table-wrap::-webkit-scrollbar {
+  height: 10px;
+  width: 10px;
+}
+
+.metadata-table-wrap::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.8);
+}
+
+.metadata-table-wrap::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.9);
+  border-radius: 9999px;
+}
+
+.metadata-table-wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.95);
+}

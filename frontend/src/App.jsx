@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
 import toast, { Toaster } from 'react-hot-toast'
 import AttentionChart from './components/AttentionChart'
+import ChatPanel from './components/ChatPanel'
 import Heatmap from './components/Heatmap'
 import InsightsPanel from './components/InsightsPanel'
+import MetadataPanel from './components/MetadataPanel'
 import SuggestionsPanel from './components/SuggestionsPanel'
 import SummaryBar from './components/SummaryBar'
 import UploadSection from './components/UploadSection'
 import VideoPlayer from './components/VideoPlayer'
-import { fetchAnalysis, submitSuggestionFeedback, uploadVideo } from './services/analysisApi'
+import {
+  askAnalysisChat,
+  fetchAnalysis,
+  fetchProcessingFrames,
+  submitSuggestionFeedback,
+  uploadVideo,
+} from './services/analysisApi'
 import { getSmartTags } from './utils/analysisUtils'
 
 function App() {
@@ -15,16 +23,24 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [feedbackLoading, setFeedbackLoading] = useState(false)
+  const [chatLoading, setChatLoading] = useState(false)
   const [error, setError] = useState('')
   const [currentTime, setCurrentTime] = useState(0)
   const [highlightedRange, setHighlightedRange] = useState(null)
+  const [activeJobId, setActiveJobId] = useState(null)
+  const [frameMetadata, setFrameMetadata] = useState([])
+  const [processingSummary, setProcessingSummary] = useState(null)
 
-  const loadAnalysis = async () => {
+  const loadAnalysis = async (jobId) => {
     try {
       setLoading(true)
       setError('')
-      const data = await fetchAnalysis()
+      const data = await fetchAnalysis(jobId || activeJobId)
       setAnalysis(data)
+
+      const processing = await fetchProcessingFrames(jobId || activeJobId)
+      setFrameMetadata(processing.frame_metadata || [])
+      setProcessingSummary(processing.processing_summary || data.processing_summary || null)
     } catch (err) {
       setError('Unable to fetch analysis. Please verify the backend server is running.')
       console.error(err)
@@ -34,7 +50,8 @@ function App() {
   }
 
   useEffect(() => {
-    loadAnalysis()
+    loadAnalysis(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const avgScore = useMemo(() => {
@@ -49,11 +66,13 @@ function App() {
     try {
       setUploading(true)
       const response = await uploadVideo(file)
+      setActiveJobId(response.job_id)
       toast.success(`Upload accepted: ${response.filename}`)
-      await loadAnalysis()
+      await loadAnalysis(response.job_id)
     } catch (err) {
       console.error(err)
-      toast.error('Upload failed. Try another file.')
+      const detail = err?.response?.data?.detail
+      toast.error(detail ? `Upload failed: ${detail}` : 'Upload failed. Try another file.')
     } finally {
       setUploading(false)
     }
@@ -75,6 +94,19 @@ function App() {
   const handleJumpToSegment = (start, end) => {
     setCurrentTime(start)
     setHighlightedRange([start, end])
+  }
+
+  const handleAskChat = async (question) => {
+    try {
+      setChatLoading(true)
+      return await askAnalysisChat(question, { jobId: activeJobId, timestamp: currentTime })
+    } catch (err) {
+      console.error(err)
+      toast.error('Unable to get analysis response right now.')
+      return null
+    } finally {
+      setChatLoading(false)
+    }
   }
 
   if (loading) {
@@ -126,11 +158,18 @@ function App() {
           </div>
 
           <div className="lg:col-span-4">
-            <AttentionChart
-              points={analysis.attention_scores}
-              drops={analysis.drops}
-              onJumpToTime={(t) => setCurrentTime(t)}
-            />
+            <div className="space-y-4">
+              <AttentionChart
+                points={analysis.attention_scores}
+                drops={analysis.drops}
+                onJumpToTime={(t) => setCurrentTime(t)}
+              />
+              <MetadataPanel
+                metadata={frameMetadata}
+                summary={processingSummary}
+                onJumpTo={(t) => setCurrentTime(Math.floor(t))}
+              />
+            </div>
           </div>
 
           <div className="space-y-4 lg:col-span-3">
@@ -141,6 +180,7 @@ function App() {
               onJumpTo={handleJumpToSegment}
               onFeedback={handleSuggestionFeedback}
             />
+            <ChatPanel onAsk={handleAskChat} pending={chatLoading} />
           </div>
         </section>
       </div>
